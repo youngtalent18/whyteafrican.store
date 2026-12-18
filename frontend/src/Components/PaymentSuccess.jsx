@@ -24,6 +24,13 @@ const PaymentSuccess = () => {
       try {
         await api.post("/payment/verify", { reference });
 
+        // Keep the server-side cart in sync with the locally persisted cart after payment.
+        try {
+          await api.delete("/cart/clear");
+        } catch (cartError) {
+          console.warn("Payment was verified, but the server cart could not be cleared:", cartError);
+        }
+
         clearCart();
         removeCoupon();
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import toast from "react-hot-toast";
 import cartStore from "../store/cartStore";
 import userStore from "../store/userStore";
@@ -9,13 +9,19 @@ const ProductCard = ({ product }) => {
   const { addToCart } = cartStore();
   const navigate = useNavigate();
 
-  const [selectedSize, setSelectedSize] = useState(null);
+  const [sizeSelection, setSizeSelection] = useState({
+    productId: product?._id,
+    size: null,
+  });
   const [adding, setAdding] = useState(false);
-
-  // Reset size when product changes
-  useEffect(() => {
-    setSelectedSize(null);
-  }, [product?._id]);
+  const selectedSize = sizeSelection.productId === product?._id
+    ? sizeSelection.size
+    : null;
+  const effectiveSize = selectedSize || (
+    Array.isArray(product?.sizes) && product.sizes.length === 1
+      ? product.sizes[0]
+      : null
+  );
 
   // ================= SAFE GUARD =================
   if (!product || typeof product !== "object") return null;
@@ -44,7 +50,7 @@ const ProductCard = ({ product }) => {
     if (
       Array.isArray(product?.sizes) &&
       product.sizes.length > 0 &&
-      !selectedSize
+      !effectiveSize
     ) {
       toast.error("Please select a size", {
         id: "select-size",
@@ -55,7 +61,7 @@ const ProductCard = ({ product }) => {
     try {
       setAdding(true);
 
-      await addToCart(product, selectedSize || null);
+      await addToCart(product, effectiveSize, user._id);
 
       toast.success(
         `${product?.name || "Product"} added to cart`,
@@ -139,10 +145,10 @@ const ProductCard = ({ product }) => {
                   key={i}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setSelectedSize(size);
+                    setSizeSelection({ productId: product._id, size });
                   }}
                   className={`px-2 py-1 text-xs rounded border transition ${
-                    selectedSize === size
+                    effectiveSize === size
                       ? "bg-indigo-500 border-indigo-500 text-white"
                       : "border-gray-600 text-gray-300 hover:border-gray-400"
                   }`}
@@ -160,13 +166,13 @@ const ProductCard = ({ product }) => {
             adding ||
             (Array.isArray(product?.sizes) &&
               product.sizes.length > 0 &&
-              !selectedSize)
+              !effectiveSize)
           }
           className={`mt-auto py-2 rounded text-sm font-medium transition ${
             adding ||
             (Array.isArray(product?.sizes) &&
               product.sizes.length > 0 &&
-              !selectedSize)
+              !effectiveSize)
               ? "bg-gray-600 cursor-not-allowed"
               : "bg-indigo-500 hover:bg-indigo-400 text-white"
           }`}

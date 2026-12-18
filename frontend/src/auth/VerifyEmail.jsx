@@ -11,16 +11,12 @@ export default function VerifyEmail() {
 
   const [status, setStatus] = useState("loading"); // loading | success | error
   const [email, setEmail] = useState("");
+  const emailFromLink = new URLSearchParams(location.search).get("email") || "";
+  const emailForResend = email || emailFromLink;
   const [cooldown, setCooldown] = useState(0);
   const [resendLoading, setResendLoading] = useState(false);
 
   const hasVerified = useRef(false);
-
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const emailParam = params.get("email");
-    if (emailParam) setEmail(emailParam);
-  }, [location.search]);
 
   useEffect(() => {
     if (hasVerified.current) return;
@@ -68,7 +64,7 @@ export default function VerifyEmail() {
   }, [cooldown]);
 
   const handleResend = async () => {
-    if (!email) {
+    if (!emailForResend) {
       toast.error("Enter your email first", { id: "resend-no-email" });
       return;
     }
@@ -77,7 +73,7 @@ export default function VerifyEmail() {
       setResendLoading(true);
 
       const res = await api.post("/auth/resend-verification", {
-        email,
+        email: emailForResend,
       });
 
       toast.success(
@@ -176,7 +172,7 @@ export default function VerifyEmail() {
             <input
               type="email"
               placeholder="Enter your email"
-              value={email}
+              value={emailForResend}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-md bg-slate-800 border border-slate-700 text-white outline-none focus:ring-2 focus:ring-indigo-500"
             />

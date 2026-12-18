@@ -19,7 +19,7 @@ import api from "../../api/axios.js";
 
 const UserPage = () => {
   const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copiedUserId, setCopiedUserId] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -28,13 +28,11 @@ const UserPage = () => {
   const [sortBy, setSortBy] = useState("orders");
 
   const fetchUsers = async () => {
-    setLoading(true);
-    setError("");
-
     try {
       const res = await api.get("/analytics/stats/users");
       const fetchedUsers = Array.isArray(res.data) ? res.data : res.data?.users;
       setUsers(fetchedUsers || []);
+      setError("");
     } catch (err) {
       console.error("Error fetching users:", err);
       setError("Failed to load users");
@@ -44,7 +42,25 @@ const UserPage = () => {
   };
 
   useEffect(() => {
-    fetchUsers();
+    let isCurrent = true;
+    api.get("/analytics/stats/users")
+      .then((res) => {
+        if (!isCurrent) return;
+        const fetchedUsers = Array.isArray(res.data) ? res.data : res.data?.users;
+        setUsers(fetchedUsers || []);
+        setError("");
+      })
+      .catch((err) => {
+        console.error("Error fetching users:", err);
+        if (isCurrent) setError("Failed to load users");
+      })
+      .finally(() => {
+        if (isCurrent) setLoading(false);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
   }, []);
 
   const copyUserId = async (userId) => {
@@ -179,7 +195,10 @@ const UserPage = () => {
         </div>
 
         <button
-          onClick={fetchUsers}
+          onClick={() => {
+            setLoading(true);
+            fetchUsers();
+          }}
           disabled={loading}
           className="flex w-full items-center justify-center gap-2 rounded-md bg-slate-700 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
         >

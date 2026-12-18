@@ -23,6 +23,7 @@ const ProductDetails = () => {
       try {
         const res = await api.get(`/products/${id}`);
         setProduct(res.data);
+        setSelectedSize(res.data?.sizes?.[0] ?? null);
       } catch (err) {
         console.error(err);
         setError("Failed to load product");
@@ -33,13 +34,6 @@ const ProductDetails = () => {
 
     fetchProduct();
   }, [id]);
-
-  // Optional: auto-select first size (kept, but now consistent)
-  useEffect(() => {
-    if (product?.sizes?.length) {
-      setSelectedSize(product.sizes[0]);
-    }
-  }, [product]);
 
   // ================= LOADING =================
   if (loading) {
@@ -65,7 +59,7 @@ const ProductDetails = () => {
     : price;
 
   // ================= ADD TO CART =================
-  const handleAddToCart = () => {
+  const handleAddToCart = async () => {
     if (!user) {
       toast.error("Login to add products to cart", {
         id: "login-error",
@@ -75,11 +69,14 @@ const ProductDetails = () => {
 
     const sizeToUse = selectedSize || product.sizes?.[0] || null;
 
-    addToCart(product, sizeToUse);
-
-    toast.success(`${product.name} added to cart`, {
-      id: "add-to-cart-success",
-    });
+    try {
+      await addToCart(product, sizeToUse, user._id);
+      toast.success(`${product.name} added to cart`, {
+        id: "add-to-cart-success",
+      });
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Failed to add product to cart");
+    }
   };
 
   const hasSizes = Array.isArray(product?.sizes) && product.sizes.length > 0;

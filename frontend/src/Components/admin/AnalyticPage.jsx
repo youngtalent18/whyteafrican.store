@@ -22,16 +22,14 @@ import api from "../../api/axios.js";
 
 const AnalyticPage = () => {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const fetchStats = async () => {
-    setLoading(true);
-    setError("");
-
     try {
       const res = await api.get("/analytics/stats");
       setData(res.data);
+      setError("");
     } catch (err) {
       console.error("Analytics error:", err);
       setError("Failed to load dashboard data");
@@ -41,7 +39,24 @@ const AnalyticPage = () => {
   };
 
   useEffect(() => {
-    fetchStats();
+    let isCurrent = true;
+    api.get("/analytics/stats")
+      .then((res) => {
+        if (!isCurrent) return;
+        setData(res.data);
+        setError("");
+      })
+      .catch((err) => {
+        console.error("Analytics error:", err);
+        if (isCurrent) setError("Failed to load dashboard data");
+      })
+      .finally(() => {
+        if (isCurrent) setLoading(false);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
   }, []);
 
   const formatCurrency = (value = 0) => `GHC ${Number(value || 0).toFixed(2)}`;
@@ -98,7 +113,10 @@ const AnalyticPage = () => {
         </div>
 
         <button
-          onClick={fetchStats}
+          onClick={() => {
+            setLoading(true);
+            fetchStats();
+          }}
           disabled={loading}
           className="flex w-full items-center justify-center gap-2 rounded-md bg-slate-700 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
         >
