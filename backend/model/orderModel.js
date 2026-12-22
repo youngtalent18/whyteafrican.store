@@ -72,6 +72,10 @@ const orderModel = new Schema(
       type: String,
       unique: true,
     },
+    notificationEnqueued: {
+      type: Boolean,
+      default: false,
+    },
   },
   { timestamps: true }
 );

@@ -88,7 +88,7 @@ const userSchema = new Schema(
           min: 1,
         },
         selectedSize: {
-          type: Number,
+          type: String,
           default: null,
         },
       },
