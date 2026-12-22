@@ -55,17 +55,13 @@ export const userStore = create((set) => ({
         password,
       });
 
-      // 🔥 STEP 1: RESET OLD CART (CRITICAL)
-      cartStore.getState().clearCart();
-
-      // 🔥 STEP 2: SET USER
+      // Set the signed-in user before loading their account-scoped cart.
       set({
         user: res.data.user,
         loading: false,
       });
 
-      // 🔥 STEP 3: LOAD USER-SPECIFIC CART
-      await cartStore.getState().getCartItems();
+      await cartStore.getState().getCartItems(res.data.user._id);
 
       toast.success("Login successful", {
         duration: 3000,
@@ -98,8 +94,8 @@ export const userStore = create((set) => ({
       // 🔥 STEP 1: CLEAR USER
       set({ user: null });
 
-      // 🔥 STEP 2: CLEAR CART + COUPON
-      cartStore.getState().clearCart();
+      // Keep this account's local cart so it can be restored on the next login.
+      cartStore.getState().removeCoupon();
 
       toast.success("Logged out", {
         duration: 3000,
@@ -131,15 +127,12 @@ export const userStore = create((set) => ({
       });
 
       // 🔥 IMPORTANT: load cart AFTER restoring session
-      await cartStore.getState().getCartItems();
+      await cartStore.getState().getCartItems(res.data._id);
     } catch (error) {
       set({
         user: null,
         checkingAuth: false,
       });
-
-      // 🔥 ALSO CLEAR CART if not authenticated
-      cartStore.getState().clearCart();
 
       console.log("Auth check failed:", error);
     }

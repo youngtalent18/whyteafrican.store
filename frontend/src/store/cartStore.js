@@ -14,15 +14,7 @@ const cartStore = create(
       loading: false,
       orders: [],
       coupons: [],
-      user: null,
-
-      // ================= AUTH SYNC =================
-      setUser: async (user) => {
-        set({ user });
-        if (user?._id) {
-          await get().syncCartWithServer();
-        }
-      },
+      ownerId: null,
 
       // ================= ADMIN =================
       getAllCoupons: async () => {
@@ -132,7 +124,7 @@ const cartStore = create(
 
         const subtotal = cart.reduce(
           (sum, item) =>
-            sum + (Number(item.price) || 0) * (Number(item.quantity) || 0),
+            sum + (Number(item.price) || 0) * (Number(item.quantity) || 1),
           0
         );
 
@@ -147,8 +139,27 @@ const cartStore = create(
         set({ subtotal, total, discount });
       },
 
+      normalizeCart: () => {
+        set((state) => ({
+          cart: (Array.isArray(state.cart) ? state.cart : []).map((item) => ({
+            ...item,
+            productId: item.productId?._id || item.productId,
+            size: item.size ?? item.selectedSize ?? null,
+            quantity: Number(item.quantity) > 0 ? Number(item.quantity) : 1,
+            price: Number(item.price) || 0,
+          })),
+        }));
+        get().syncTotals();
+      },
+
       // ================= CART CORE =================
-      addToCart: (product, size) => {
+      addToCart: async (product, size, userId) => {
+        await api.post("/cart/add", {
+          productId: product._id,
+          selectedSize: size || null,
+        });
+        const itemPrice = Number((Number(product.price) * (100 - Number(product.discountPercentage || 0)) / 100).toFixed(2));
+
         set((state) => {
           const cart = Array.isArray(state.cart) ? state.cart : [];
 
@@ -164,7 +175,7 @@ const cartStore = create(
             updated = cart.map((item) =>
               item.productId === product._id &&
               item.size === size
-                ? { ...item, quantity: item.quantity + 1 }
+                ? { ...item, price: itemPrice, quantity: item.quantity + 1 }
                 : item
             );
           } else {
@@ -173,7 +184,7 @@ const cartStore = create(
               {
                 productId: product._id,
                 name: product.name,
-                price: product.price,
+                price: itemPrice,
                 image: product.image,
                 category: product.category,
                 size: size || null,
@@ -182,13 +193,22 @@ const cartStore = create(
             ];
           }
 
-          return { cart: updated };
+          return { cart: updated, ownerId: userId || state.ownerId };
         });
 
         get().syncTotals();
       },
 
-      removeFromCart: (productId, size) => {
+      removeFromCart: async (productId, size) => {
+        try {
+          await api.delete(`/cart/remove/${productId}`, {
+            data: { selectedSize: size || null },
+          });
+        } catch (error) {
+          toast.error(error.response?.data?.message || "Could not remove item from cart");
+          return;
+        }
+
         set((state) => ({
           cart: (state.cart || []).filter(
             (item) =>
@@ -199,9 +219,19 @@ const cartStore = create(
         get().syncTotals();
       },
 
-      updateQuantity: (productId, size, quantity) => {
+      updateQuantity: async (productId, size, quantity) => {
         if (quantity <= 0) {
-          get().removeFromCart(productId, size);
+          await get().removeFromCart(productId, size);
+          return;
+        }
+
+        try {
+          await api.put(`/cart/${productId}`, {
+            quantity,
+            selectedSize: size || null,
+          });
+        } catch (error) {
+          toast.error(error.response?.data?.message || "Could not update cart quantity");
           return;
         }
 
@@ -228,20 +258,56 @@ const cartStore = create(
       },
 
       // ================= LOAD CART (LOGIN SAFE) =================
-      getCartItems: async () => {
-        try {
-          const state = get();
-          if (!state.user?._id) return;
+      getCartItems: async (requestedUserId) => {
+        const currentState = get();
+        const userId = requestedUserId || currentState.ownerId;
+        if (!userId) return;
 
+        const localCart = currentState.ownerId && currentState.ownerId !== userId
+          ? []
+          : currentState.cart;
+        set({
+          ownerId: userId,
+          ...(currentState.ownerId && currentState.ownerId !== userId ? { cart: [] } : {}),
+        });
+
+        try {
           const res = await api.get("/cart");
 
-          const serverCart = Array.isArray(res.data) ? res.data : [];
+          let serverCart = Array.isArray(res.data) ? res.data : [];
+          const localChanges = localCart.map((item) => {
+            const serverItem = serverCart.find((candidate) =>
+              String(candidate.productId?._id || candidate.productId) === String(item.productId) &&
+              (candidate.size ?? candidate.selectedSize ?? null) === (item.size ?? item.selectedSize ?? null)
+            );
+            return { item, serverItem };
+          }).filter(({ item, serverItem }) =>
+            !serverItem || Number(serverItem.quantity) !== Number(item.quantity)
+          );
 
-          set({ cart: serverCart });
+          if (localChanges.length > 0) {
+            await Promise.all(localChanges.map(({ item, serverItem }) => {
+              const selectedSize = item.size ?? item.selectedSize ?? null;
+              const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
+              if (serverItem) {
+                return api.put(`/cart/${item.productId}`, { quantity, selectedSize });
+              }
+              return api.post("/cart/add", { productId: item.productId, selectedSize, quantity });
+            }));
+            const refreshed = await api.get("/cart");
+            serverCart = Array.isArray(refreshed.data) ? refreshed.data : [];
+          }
 
+          set({ cart: serverCart.map((item) => ({
+            ...item,
+            size: item.size ?? item.selectedSize ?? null,
+            quantity: Number(item.quantity) > 0 ? Number(item.quantity) : 1,
+            price: Number(item.price) || 0,
+          })) });
           get().syncTotals();
         } catch (error) {
           console.log("Cart load failed", error);
+          toast.error(error.response?.data?.message || "Could not restore your saved cart");
         }
       },
 
@@ -253,8 +319,9 @@ const cartStore = create(
       name: "cart-storage",
       partialize: (state) => ({
         cart: state.cart,
-        
+        ownerId: state.ownerId,
       }),
+      onRehydrateStorage: () => (state) => state?.normalizeCart(),
     }
   )
 );
