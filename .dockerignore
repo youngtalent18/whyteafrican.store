@@ -1,0 +1,20 @@
+# Dependencies
+node_modules
+**/node_modules
+
+# Environment variables and secrets
+.env
+.env*
+!.env.example
+
+# Git
+.git
+
+# Frontend (not needed in backend image)
+frontend
+
+# Logs
+npm-debug.log*
+
+# Build output
+dist
