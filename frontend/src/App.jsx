@@ -77,7 +77,7 @@ function AppContent() {
   }, [checkAuth]);
 
   useEffect(() => {
-    fetch("https://whyteafrican-fullstack-store.onrender.com/api/health")
+    fetch(`${import.meta.env.VITE_API_URL || "/api"}/health`)
       .then(() => {
         // THEN load products
         fetchAllProducts();
