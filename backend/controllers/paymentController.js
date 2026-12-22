@@ -4,16 +4,138 @@ import Order from "../model/orderModel.js";
 import User from "../model/userModel.js"
 import crypto from "crypto";
 import Coupon from "../model/couponModel.js";
-import { sendOrderEmailToAdmin, sendOrderEmailToUser } from "../lib/utils/sendOrderEmail.js";
+import { publishEmailNotification } from "../config/rabbitmq.js";
 
-const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY;
 const PURCHASE_LOYALTY_POINTS = 15;
 const REFERRER_BONUS_POINTS = 100;
 const REFERRED_CUSTOMER_BONUS_POINTS = 50;
 
+async function finalizePaidOrder(payment) {
+  const reference = payment.reference;
+  let existingOrder = await Order.findOne({ paymentReference: reference });
+
+  if (existingOrder) {
+    if (!existingOrder.notificationEnqueued) {
+      await publishEmailNotification({
+        orderId: existingOrder._id.toString(),
+        userId: existingOrder.user.toString(),
+      });
+      existingOrder.notificationEnqueued = true;
+      await existingOrder.save();
+    }
+    return existingOrder;
+  }
+
+  const {
+    items,
+    userId,
+    phone,
+    address,
+    subtotal,
+    total,
+    discountPercentage,
+    discountAmount,
+    couponCode,
+  } = payment.metadata || {};
+
+  if (!Array.isArray(items) || !userId || !phone || !address) {
+    throw new Error("Verified payment is missing order metadata");
+  }
+
+  const expectedAmount = Math.round(Number(total) * 100);
+  if (!Number.isFinite(expectedAmount) || payment.amount !== expectedAmount) {
+    throw new Error("Paystack amount does not match order total");
+  }
+
+  const previousPaidOrders = await Order.countDocuments({ user: userId, status: "paid" });
+  let newOrder;
+  try {
+    newOrder = await Order.create({
+      user: userId,
+      items: items.map((item) => ({
+        product: item.product,
+        name: item.name,
+        quantity: item.quantity,
+        price: item.price,
+        size: item.size || null,
+        image: item.image || null,
+      })),
+      phone,
+      address,
+      subtotal: subtotal || 0,
+      discountPercentage: discountPercentage || 0,
+      discountAmount: discountAmount || 0,
+      couponCode: couponCode || null,
+      loyaltyPointsEarned: PURCHASE_LOYALTY_POINTS,
+      total,
+      paymentReference: reference,
+      status: "paid",
+    });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    existingOrder = await Order.findOne({ paymentReference: reference });
+    if (!existingOrder) throw error;
+    if (!existingOrder.notificationEnqueued) {
+      await publishEmailNotification({
+        orderId: existingOrder._id.toString(),
+        userId: existingOrder.user.toString(),
+      });
+      existingOrder.notificationEnqueued = true;
+      await existingOrder.save();
+    }
+    return existingOrder;
+  }
+
+  if (couponCode) {
+    const coupon = await Coupon.findOne({ code: couponCode });
+    if (coupon) {
+      const existingUsage = coupon.usedBy?.find(
+        (usage) => usage.userId?.toString() === userId.toString()
+      );
+      if (existingUsage) {
+        await Coupon.findOneAndUpdate(
+          { code: couponCode, "usedBy.userId": userId },
+          { $inc: { usedCount: 1, "usedBy.$.count": 1 } }
+        );
+      } else {
+        await Coupon.findOneAndUpdate(
+          { code: couponCode },
+          { $inc: { usedCount: 1 }, $push: { usedBy: { userId, count: 1 } } }
+        );
+      }
+    }
+  }
+
+  const user = await User.findById(userId);
+  if (user) {
+    const firstPurchaseReferralBonus = previousPaidOrders === 0 && user.referredBy && !user.referralRewardGranted;
+    const pointsToAdd = PURCHASE_LOYALTY_POINTS + (firstPurchaseReferralBonus ? REFERRED_CUSTOMER_BONUS_POINTS : 0);
+    user.loyaltyPoints = (user.loyaltyPoints || 0) + pointsToAdd;
+    user.lifetimeLoyaltyPoints = (user.lifetimeLoyaltyPoints || 0) + pointsToAdd;
+
+    if (firstPurchaseReferralBonus) {
+      await User.findByIdAndUpdate(user.referredBy, {
+        $inc: { loyaltyPoints: REFERRER_BONUS_POINTS, lifetimeLoyaltyPoints: REFERRER_BONUS_POINTS, referralCount: 1 },
+      });
+      user.referralRewardGranted = true;
+    }
+    await user.save();
+  }
+
+  await publishEmailNotification({ orderId: newOrder._id.toString(), userId: userId.toString() });
+  newOrder.notificationEnqueued = true;
+  await newOrder.save();
+  console.log("ORDER CREATED:", reference);
+  return newOrder;
+}
+
 export const paystackWebhook = async (req, res) => {
   try {
     const secret = process.env.PAYSTACK_SECRET_KEY;
+    if (!secret) {
+      console.error('PAYSTACK_SECRET_KEY is not configured');
+      return res.sendStatus(503);
+    }
 
     const rawBody = req.body.toString();
 
@@ -24,7 +146,8 @@ export const paystackWebhook = async (req, res) => {
 
     const signature = req.headers["x-paystack-signature"];
 
-    if (hash !== signature) {
+    if (!signature || Buffer.byteLength(signature) !== Buffer.byteLength(hash) ||
+        !crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(signature))) {
       return res.status(401).send("Invalid signature");
     }
 
@@ -48,6 +171,14 @@ export const paystackWebhook = async (req, res) => {
     });
 
     if (existingOrder) {
+      if (!existingOrder.notificationEnqueued) {
+        await publishEmailNotification({
+          orderId: existingOrder._id.toString(),
+          userId: existingOrder.user.toString(),
+        });
+        existingOrder.notificationEnqueued = true;
+        await existingOrder.save();
+      }
       console.log("⚠️ Duplicate webhook ignored:", reference);
       return res.sendStatus(200); // VERY IMPORTANT
     }
@@ -66,6 +197,12 @@ export const paystackWebhook = async (req, res) => {
 
     if (!Array.isArray(items) || !userId) {
       return res.sendStatus(200);
+    }
+
+    const expectedAmount = Math.round(Number(total) * 100);
+    if (!Number.isFinite(expectedAmount) || payment.amount !== expectedAmount) {
+      console.error('Paystack amount does not match order total');
+      return res.status(400).send('Payment amount mismatch');
     }
 
     const previousPaidOrders = await Order.countDocuments({
@@ -169,30 +306,12 @@ export const paystackWebhook = async (req, res) => {
       await user.save();
     }
 
-    // ================= EMAIL =================
-    setImmediate(async () => {
-      try {
-        const orderUser = await User.findById(userId);
-        if (!orderUser) return;
-
-        const emailResults = await Promise.allSettled([
-          sendOrderEmailToUser(newOrder, orderUser),
-          sendOrderEmailToAdmin(newOrder, orderUser),
-        ]);
-
-        emailResults.forEach((result, index) => {
-          if (result.status === "rejected") {
-            const target = index === 0 ? "user" : "admin";
-            console.log(
-              `ORDER EMAIL ERROR (${target}):`,
-              result.reason?.message || result.reason
-            );
-          }
-        });
-      } catch (err) {
-        console.log("EMAIL ERROR:", err.message);
-      }
+    await publishEmailNotification({
+      orderId: newOrder._id.toString(),
+      userId: userId.toString(),
     });
+    newOrder.notificationEnqueued = true;
+    await newOrder.save();
 
     console.log("✅ ORDER CREATED:", reference);
 
@@ -225,6 +344,9 @@ export const verifyPayment = async (req, res) => {
     if (data.status !== "success") {
       return res.status(400).json({ message: "Payment not successful" });
     }
+
+    // The browser return must also finalize the order in case the webhook is delayed or unavailable.
+    await finalizePaidOrder(data);
 
     return res.json({
       message: "Payment verified",
@@ -261,14 +383,15 @@ export const initializePayment = async (req, res) => {
         const product = productMap.get(item.productId.toString());
         if (!product || !item.quantity) return null;
 
+        const unitPrice = Number((product.price * (100 - (product.discountPercentage || 0)) / 100).toFixed(2));
         return {
           product: product._id,
           quantity: item.quantity,
-          price: product.price,
+          price: unitPrice,
           size: item.size || null,
           name: product.name,
           image: product.images?.[0] || product.image || null,
-          lineTotal: product.price * item.quantity,
+          lineTotal: unitPrice * item.quantity,
         };
       })
       .filter(Boolean);

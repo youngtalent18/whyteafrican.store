@@ -2,6 +2,50 @@ import Product from "../model/productModel.js";
 import cloudinary from "../lib/utils/cloudinary.js";
 import { redis } from "../config/redis.js";
 
+async function uploadProductImage(image) {
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(image);
+  if (!match) {
+    throw new Error("Product image must be an image data URL");
+  }
+
+  const { CLOUDINARY_CLOUD_NAME: cloudName, CLOUDINARY_API_KEY: apiKey, CLOUDINARY_API_SECRET: apiSecret } = process.env;
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error("Cloudinary credentials are not configured on the backend");
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const params = { folder: "products", timestamp };
+  const form = new FormData();
+  form.append("file", new Blob([Buffer.from(match[2], "base64")], { type: match[1] }), "product-image");
+  form.append("folder", params.folder);
+  form.append("timestamp", String(timestamp));
+  form.append("api_key", apiKey);
+  form.append("signature", cloudinary.utils.api_sign_request(params, apiSecret));
+
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+    method: "POST",
+    body: form,
+  });
+  const responseText = await response.text();
+  let payload = {};
+  try {
+    payload = JSON.parse(responseText);
+  } catch {
+    // Keep the provider's response header as a fallback for non-JSON errors.
+  }
+
+  if (!response.ok) {
+    const error = new Error(
+      payload.error?.message || response.headers.get("x-cld-error") || `Cloudinary upload failed (${response.status})`,
+    );
+    error.http_code = response.status;
+    error.isCloudinaryUploadError = true;
+    throw error;
+  }
+
+  return payload.secure_url;
+}
+
 // ✅ GET ALL PRODUCTS
 export const getAllProducts = async (_, res) => {
   try {
@@ -72,12 +116,9 @@ export const createProduct = async (req, res) => {
       if (image.startsWith("http")) {
         imageUrl = image;
       } 
-      // ✅ If it's base64 → upload to Cloudinary
+      // Base64 uploads use a signed request so provider error details are retained.
       else {
-        const cloudinaryResult = await cloudinary.uploader.upload(image, {
-          folder: "products",
-        });
-        imageUrl = cloudinaryResult.secure_url;
+        imageUrl = await uploadProductImage(image);
       }
     }
 
@@ -94,7 +135,29 @@ export const createProduct = async (req, res) => {
     return res.status(201).json(newProduct);
 
   } catch (error) {
-    console.log("Error in createProduct controller", error);
+    console.error("Error in createProduct controller", {
+      message: error.message,
+      name: error.name,
+      http_code: error.http_code,
+      provider_message: error.isCloudinaryUploadError ? error.message : undefined,
+    });
+
+    if (error.http_code === 401 || /invalid signature/i.test(error.message || "")) {
+      return res.status(502).json({
+        message: "Image upload failed: check the Cloudinary credentials configured for the backend.",
+      });
+    }
+
+    if (error.http_code === 403) {
+      return res.status(502).json({
+        message: `Cloudinary rejected the image upload: ${error.message}`,
+      });
+    }
+
+    if (error.isCloudinaryUploadError) {
+      return res.status(502).json({ message: `Cloudinary image upload failed: ${error.message}` });
+    }
+
     return res.status(500).json({ message: "Failed to create product" });
   }
 };

@@ -267,6 +267,8 @@ export const loginUser = async (req, res) => {
 
 export const logoutUser = async (req, res) => {
   try {
+    const secureCookie = process.env.COOKIE_SECURE === "true" ||
+      (process.env.COOKIE_SECURE !== "false" && process.env.NODE_ENV === "production");
     // DELETE REFRESH TOKEN
     if (req.user?._id) {
       await redis.del(
@@ -277,17 +279,15 @@ export const logoutUser = async (req, res) => {
     // CLEAR ACCESS TOKEN COOKIE
     res.clearCookie("accessToken", {
       httpOnly: true,
-      sameSite: "none",
-      secure:
-        process.env.NODE_ENV === "production",
+      sameSite: secureCookie ? "none" : "lax",
+      secure: secureCookie,
     });
 
     // CLEAR REFRESH TOKEN COOKIE
     res.clearCookie("refreshToken", {
       httpOnly: true,
-      sameSite: "none",
-      secure:
-        process.env.NODE_ENV === "production",
+      sameSite: secureCookie ? "none" : "lax",
+      secure: secureCookie,
     });
 
     return res.status(200).json({
@@ -353,15 +353,15 @@ export const refresh_token = async (
     );
 
     // SET NEW ACCESS TOKEN COOKIE
+    const secureCookie = process.env.COOKIE_SECURE === "true" ||
+      (process.env.COOKIE_SECURE !== "false" && process.env.NODE_ENV === "production");
     res.cookie(
       "accessToken",
       accessToken,
       {
         httpOnly: true,
-        sameSite: "none",
-        secure:
-          process.env.NODE_ENV ===
-          "production",
+        sameSite: secureCookie ? "none" : "lax",
+        secure: secureCookie,
         maxAge: 15 * 60 * 1000,
       }
     );

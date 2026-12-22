@@ -6,7 +6,12 @@ import Product from "../model/productModel.js";
 export const addToCart = async (req, res) => {
   try {
     const { productId, selectedSize } = req.body;
+    const quantity = Number(req.body.quantity ?? 1);
     const user = req.user;
+
+    if (!productId || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+      return res.status(400).json({ message: "Invalid cart item or quantity" });
+    }
 
     const item = user.cart.find(
       (i) =>
@@ -15,12 +20,12 @@ export const addToCart = async (req, res) => {
     );
 
     if (item) {
-      item.quantity += 1;
+      item.quantity += quantity;
     } else {
       user.cart.push({
         productId,
         selectedSize: selectedSize || null,
-        quantity: 1,
+        quantity,
       });
     }
 
@@ -121,20 +126,20 @@ export const getCartProducts = async (req, res) => {
       _id: { $in: cart.map(i => i.productId) }
     });
 
-    const result = products.map(p => {
-      const item = cart.find(
-        c => c.productId.toString() === p._id.toString()
-      );
+    const productsById = new Map(products.map((product) => [product._id.toString(), product]));
+    const result = cart.flatMap((item) => {
+      const product = productsById.get(item.productId.toString());
+      if (!product) return [];
 
-      return {
-        productId: p._id,
-        name: p.name,
-        price: p.price,
-        image: p.image,
-        category: p.category,
-        selectedSize: item?.selectedSize,
-        quantity: item?.quantity || 1,
-      };
+      return [{
+        productId: product._id,
+        name: product.name,
+        price: Number((product.price * (100 - (product.discountPercentage || 0)) / 100).toFixed(2)),
+        image: product.image,
+        category: product.category,
+        size: item.selectedSize ?? null,
+        quantity: item.quantity || 1,
+      }];
     });
 
     res.json(result);
