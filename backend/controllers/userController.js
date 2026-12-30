@@ -1,9 +1,6 @@
 import { sendResetEmail } from "../lib/utils/sendResetEmail.js";
 import User from "../model/userModel.js";
-import {
-  generateTokens,
-  setCookies,
-} from "../lib/utils/generateToken.js";
+import { generateTokens, setCookies } from "../lib/utils/generateToken.js";
 import { sendVerificationEmail } from "../lib/utils/sendVerificationEmail.js";
 import { redis } from "../config/redis.js";
 import jwt from "jsonwebtoken";
